@@ -38,10 +38,15 @@ type Event struct {
 	Data [8]byte
 }
 
+// Linux amd64 packs epoll_event.data at offset 4. Copy the pointer bytes
+// to and from aligned locals instead of dereferencing a **Slot there.
+// As before, the caller must keep the slot live while registered.
+type slotBytes [unsafe.Sizeof((*Slot)(nil))]byte
+
 func createEvent(event PollerEvent, slot *Slot) Event {
 	ev := Event{Mask: uint32(event)}
 	/* #nosec G103 -- the use of unsafe has been audited */
-	*(**Slot)(unsafe.Pointer(&ev.Data)) = slot
+	copy(ev.Data[:], (*slotBytes)(unsafe.Pointer(&slot))[:])
 	return ev
 }
 
@@ -179,7 +184,8 @@ func (p *poller) Poll(timeoutMs int) (n int, err error) {
 
 		events := PollerEvent(event.Mask)
 		/* #nosec G103 -- the use of unsafe has been audited */
-		slot := *(**Slot)(unsafe.Pointer(&event.Data))
+		var slot *Slot
+		copy((*slotBytes)(unsafe.Pointer(&slot))[:], event.Data[:])
 
 		if slot.Fd == p.waker.Fd() {
 			p.dispatch()

@@ -59,3 +59,38 @@ func BenchmarkSyscall(b *testing.B) {
 
 	b.ReportAllocs()
 }
+
+// Run with -race or -gcflags=all=-d=checkptr=1 to check pointer alignment.
+// Consecutive packed epoll events have differently aligned data fields on amd64.
+func TestPollBatchSlots(t *testing.T) {
+	p, err := NewPoller()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	var calls [2]int
+	for i := range calls {
+		fd, err := NewEventFd(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fd.Close()
+		fd.Slot().Set(ReadEvent, func(err error) {
+			if err != nil {
+				t.Error(err)
+			}
+			calls[i]++
+		})
+		if err := p.SetRead(fd.Slot()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fd.Write(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := p.Poll(0)
+	if err != nil || n != 2 || calls != [2]int{1, 1} {
+		t.Fatalf("Poll(0) = (%d, %v), calls = %v; want two events and one call per slot", n, err, calls)
+	}
+}
