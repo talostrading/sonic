@@ -34,6 +34,9 @@ type CodecConn[Enc, Dec any] struct {
 	src    *ByteBuffer
 	dst    *ByteBuffer
 
+	// Report a read error only after decoding all complete items from that read.
+	pendingReadErr error
+
 	emptyEnc Enc
 	emptyDec Dec
 }
@@ -52,13 +55,24 @@ func NewCodecConn[Enc, Dec any](
 	return c, nil
 }
 
+func (c *CodecConn[Enc, Dec]) takeReadError() error {
+	err := c.pendingReadErr
+	c.pendingReadErr = nil
+	return err
+}
+
 func (c *CodecConn[Enc, Dec]) AsyncReadNext(cb func(error, Dec)) {
 	item, err := c.codec.Decode(c.src)
 	if errors.Is(err, sonicerrors.ErrNeedMore) {
-		c.src.AsyncReadFrom(c.stream, func(err error, _ int) {
-			if err != nil {
+		if c.pendingReadErr != nil {
+			cb(c.takeReadError(), c.emptyDec)
+			return
+		}
+		c.src.AsyncReadFrom(c.stream, func(err error, n int) {
+			if n <= 0 && err != nil {
 				cb(err, c.emptyDec)
 			} else {
+				c.pendingReadErr = err
 				c.AsyncReadNext(cb)
 			}
 		})
@@ -78,10 +92,14 @@ func (c *CodecConn[Enc, Dec]) ReadNext() (Dec, error) {
 			return c.emptyDec, err
 		}
 
-		_, err = c.src.ReadFrom(c.stream)
-		if err != nil {
+		if c.pendingReadErr != nil {
+			return c.emptyDec, c.takeReadError()
+		}
+		n, err := c.src.ReadFrom(c.stream)
+		if n <= 0 && err != nil {
 			return c.emptyDec, err
 		}
+		c.pendingReadErr = err
 	}
 }
 
