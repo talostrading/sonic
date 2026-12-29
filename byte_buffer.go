@@ -244,7 +244,7 @@ func (b *ByteBuffer) ReadByte() (byte, error) {
 // through Reserve.
 func (b *ByteBuffer) ReadFrom(r io.Reader) (int64, error) {
 	n, err := r.Read(b.data[b.wi:cap(b.data)])
-	if err == nil {
+	if n > 0 {
 		b.wi += n
 		b.data = b.data[:b.wi]
 	}
@@ -268,7 +268,7 @@ func (b *ByteBuffer) UnreadByte() error {
 // through Reserve.
 func (b *ByteBuffer) AsyncReadFrom(r AsyncReader, cb AsyncCallback) {
 	r.AsyncRead(b.data[b.wi:cap(b.data)], func(err error, n int) {
-		if err == nil {
+		if n > 0 {
 			b.wi += n
 			b.data = b.data[:b.wi]
 		}

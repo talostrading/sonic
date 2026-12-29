@@ -1,6 +1,7 @@
 package sonic
 
 import (
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -389,5 +390,66 @@ func TestCodecConnWriteNext(t *testing.T) {
 			timer.Stop()
 			break
 		}
+	}
+}
+
+type finalReadStream struct {
+	Stream
+	reads int
+}
+
+func (s *finalReadStream) Read(p []byte) (int, error) {
+	s.reads++
+	if s.reads > 1 {
+		return 0, io.ErrClosedPipe
+	}
+	return copy(p, "firstlast!x"), io.EOF
+}
+
+func (s *finalReadStream) AsyncRead(p []byte, cb AsyncCallback) {
+	n, err := s.Read(p)
+	cb(err, n)
+}
+
+func TestCodecConnDataWithEOF(t *testing.T) {
+	for _, mode := range []string{"sync", "async"} {
+		t.Run(mode, func(t *testing.T) {
+			stream := &finalReadStream{}
+			src := NewByteBuffer()
+			src.Reserve(32)
+			c, err := NewCodecConn[TestItem, TestItem](stream, &TestCodec{}, src, NewByteBuffer())
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := c.ReadNext
+			if mode == "async" {
+				read = func() (item TestItem, err error) {
+					called := false
+					c.AsyncReadNext(func(e error, v TestItem) {
+						if called {
+							t.Fatal("duplicate callback")
+						}
+						called = true
+						item, err = v, e
+					})
+					if !called {
+						t.Fatal("missing callback")
+					}
+					return
+				}
+			}
+			for _, want := range []string{"first", "last!"} {
+				item, err := read()
+				if err != nil || string(item.V[:]) != want {
+					t.Fatalf("got %q, %v; want %q, nil", item.V, err, want)
+				}
+			}
+			if _, err := read(); err != io.EOF {
+				t.Fatalf("got %v, want EOF", err)
+			}
+			if stream.reads != 1 || src.WriteLen() != 1 {
+				t.Fatalf("reads=%d, buffered=%d; want 1, 1", stream.reads, src.WriteLen())
+			}
+		})
 	}
 }

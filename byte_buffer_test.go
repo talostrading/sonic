@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/talostrading/sonic/sonicerrors"
@@ -672,4 +674,41 @@ func BenchmarkByteBufferClaim(b *testing.B) {
 		})
 	}
 	b.ReportAllocs()
+}
+
+type partialAsyncReader struct{ AsyncReader }
+
+func (partialAsyncReader) AsyncRead(p []byte, cb AsyncCallback) {
+	cb(io.ErrUnexpectedEOF, copy(p, "end"))
+}
+
+func TestByteBufferReadFromWithEOF(t *testing.T) {
+	b := NewByteBuffer()
+	b.Reserve(16)
+	b.WriteString("pre")
+	n, err := b.ReadFrom(iotest.DataErrReader(bytes.NewBufferString("end")))
+	if n != 3 || err != io.EOF {
+		t.Fatalf("ReadFrom = (%d, %v), want (3, EOF)", n, err)
+	}
+	if err := b.PrepareRead(6); err != nil || string(b.Data()) != "preend" {
+		t.Fatalf("data = %q, err = %v, want preend", b.Data(), err)
+	}
+}
+
+func TestByteBufferAsyncReadFromWithError(t *testing.T) {
+	b := NewByteBuffer()
+	b.Reserve(16)
+	called := false
+	b.AsyncReadFrom(partialAsyncReader{}, func(err error, n int) {
+		called = true
+		if n != 3 || err != io.ErrUnexpectedEOF {
+			t.Fatalf("callback = (%v, %d), want (unexpected EOF, 3)", err, n)
+		}
+		if err := b.PrepareRead(3); err != nil || string(b.Data()) != "end" {
+			t.Fatalf("data in callback = %q, err = %v, want end", b.Data(), err)
+		}
+	})
+	if !called {
+		t.Fatal("missing callback")
+	}
 }
